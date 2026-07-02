@@ -1,0 +1,102 @@
+pipeline {
+    agent any
+
+    environment {
+        OPM_AGENT_URL = 'http://your-opm-agent-host:8000'
+    }
+
+    stages {
+        stage('Run OPM Agent') {
+            steps {
+                script {
+                    writeJSON file: 'opm_request.json', json: [
+                        gitlabSourceNamespace: env.gitlabSourceNamespace,
+                        gitlabSourceRepoName: env.gitlabSourceRepoName,
+                        gitlabSourceRepoHttpUrl: env.gitlabSourceRepoHttpUrl,
+                        gitlabBranch: env.gitlabBranch,
+                        gitlabAfter: env.gitlabAfter,
+                        gitlabTargetBranch: env.gitlabTargetBranch,
+                        gitlabUserEmail: env.gitlabUserEmail
+                    ]
+
+                    sh """
+                        curl -s -f -o opm_response.json \
+                          -X POST \
+                          -H 'Content-Type: application/json' \
+                          -d @opm_request.json \
+                          ${OPM_AGENT_URL}/api/v1/review/start
+                    """
+                }
+            }
+        }
+
+        stage('Commit Validation') {
+            steps {
+                script {
+                    checkOpmStep('commit_validation')
+                }
+            }
+        }
+
+        stage('Jira Validation') {
+            steps {
+                script {
+                    checkOpmStep('jira_validation')
+                }
+            }
+        }
+
+        stage('MR Creation') {
+            steps {
+                script {
+                    checkOpmStep('mr_creation')
+                }
+            }
+        }
+
+        stage('AI Review') {
+            steps {
+                script {
+                    checkOpmStep('ai_review')
+                }
+            }
+        }
+
+        stage('Post Comment') {
+            steps {
+                script {
+                    checkOpmStep('post_comment')
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            //archiveArtifacts artifacts: 'opm_request.json,opm_response.json', allowEmptyArchive: true
+            cleanWs()
+        }
+
+        success {
+            echo 'Code Review passed.'
+        }
+
+        failure {
+            echo 'Code Review failed -- check stage logs above.'
+        }
+    }
+}
+
+def checkOpmStep(String stepName) {
+    def result = readJSON file: 'opm_response.json'
+
+    if (result.status == 'failed' && result.failed_step == stepName) {
+        error("${stepName} failed: ${result.reason}")
+    }
+
+    // if (result.status == 'skipped' && result.failed_step == stepName) {
+    //     unstable("${stepName} skipped: ${result.reason}")
+    // }
+
+    echo "${stepName}: OK"
+}
